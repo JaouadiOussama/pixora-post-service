@@ -1,0 +1,21 @@
+# Defaults are for local development only; every environment sets its own values (deployment.md).
+# The password has no default: it always comes from SPRING_DATASOURCE_PASSWORD.
+spring:
+  application:
+    name: pixora-post-service
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: jdbc:postgresql://localhost:5432/pixora_post
+    username: pixora_post
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
