@@ -14,6 +14,13 @@ spring:
       ddl-auto: validate
     open-in-view: false
 
+# Pixora access tokens: signature from Keycloak's JWKS, then iss, aud and exp (authentication.md section 9).
+pixora:
+  security:
+    issuer: ${JWT_ISSUER_URI:http://keycloak.localhost:8180/realms/pixora}
+    jwks-uri: ${JWT_JWKS_URI:${JWT_ISSUER_URI:http://keycloak.localhost:8180/realms/pixora}/protocol/openid-connect/certs}
+    audience: pixora-api
+
 management:
   endpoints:
     web:
