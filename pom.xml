@@ -23,13 +23,18 @@
 
     <archunit.version>1.5.1</archunit.version>
     <aws-sdk.version>2.61.0</aws-sdk.version>
+    <download-maven-plugin.version>2.2.0</download-maven-plugin.version>
     <error-prone.version>2.53.0</error-prone.version>
     <google-java-format.version>1.35.0</google-java-format.version>
     <jacoco.version>0.8.16</jacoco.version>
     <metadata-extractor.version>2.22.0</metadata-extractor.version>
     <nullaway.version>0.14.4</nullaway.version>
+    <openapi-request-validator.version>3.0.0</openapi-request-validator.version>
     <spotless.version>3.12.0</spotless.version>
     <twelvemonkeys.version>3.15.3</twelvemonkeys.version>
+
+    <!-- Hub commit (full SHA, on the hub's main) whose contracts the tests validate against: ADR-0027. -->
+    <pixora.contracts.ref>23618ed404389de61d8f84106d083809be617ae0</pixora.contracts.ref>
 
     <sonar.organization>jaouadioussama</sonar.organization>
     <sonar.projectKey>JaouadiOussama_pixora-post-service</sonar.projectKey>
@@ -147,6 +152,12 @@
       <version>${archunit.version}</version>
       <scope>test</scope>
     </dependency>
+    <dependency>
+      <groupId>com.atlassian.oai</groupId>
+      <artifactId>openapi-request-validator-core</artifactId>
+      <version>${openapi-request-validator.version}</version>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>
@@ -200,6 +211,30 @@
               <goal>check</goal>
             </goals>
             <phase>verify</phase>
+          </execution>
+        </executions>
+      </plugin>
+
+      <!--
+        Fetches the contract at the pinned hub commit. overwrite: the plugin would otherwise keep the file of the
+        previous commit and cache it under the new URL. The URL has the SHA, so the cache is still safe to use.
+      -->
+      <plugin>
+        <groupId>io.github.download-maven-plugin</groupId>
+        <artifactId>download-maven-plugin</artifactId>
+        <version>${download-maven-plugin.version}</version>
+        <executions>
+          <execution>
+            <id>download-post-service-contract</id>
+            <phase>generate-test-resources</phase>
+            <goals>
+              <goal>wget</goal>
+            </goals>
+            <configuration>
+              <url>https://raw.githubusercontent.com/JaouadiOussama/pixora/${pixora.contracts.ref}/contracts/openapi/post-service.yaml</url>
+              <outputDirectory>${project.build.directory}/contracts</outputDirectory>
+              <overwrite>true</overwrite>
+            </configuration>
           </execution>
         </executions>
       </plugin>
