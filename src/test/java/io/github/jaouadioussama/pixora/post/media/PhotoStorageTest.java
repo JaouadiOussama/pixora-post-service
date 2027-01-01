@@ -1,0 +1,202 @@
+package io.github.jaouadioussama.pixora.post.media;
+
+import static io.github.jaouadioussama.pixora.post.media.PhotoStorageConfigTest.PROPERTIES;
+import static io.github.jaouadioussama.pixora.post.media.PhotoStorageConfigTest.propertiesAt;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.mock;
+
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
+import io.github.jaouadioussama.pixora.post.config.ProblemException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
+import org.springframework.util.MultiValueMap;
+import org.springframework.web.util.UriComponentsBuilder;
+import software.amazon.awssdk.core.exception.ApiCallTimeoutException;
+import software.amazon.awssdk.core.sync.ResponseTransformer;
+import software.amazon.awssdk.http.AbortableInputStream;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
+
+class PhotoStorageTest {
+
+  private static final int TEN_MEGABYTES = 10 * 1024 * 1024;
+
+  private static final UUID PHOTO_ID = UUID.fromString("01990000-0000-7000-8000-000000000001");
+
+  @Test
+  void shouldSignOnlyTypeAndLengthForFiveMinutesWhenPresigningAnUpload() {
+    var config = new PhotoStorageConfig();
+    URI url;
+    try (S3Client s3 = config.s3Client(PROPERTIES);
+        S3Presigner presigner = config.s3Presigner(PROPERTIES)) {
+      url = new PhotoStorage(s3, presigner, PROPERTIES).presignUpload(PHOTO_ID, "image/png", 1234);
+    }
+
+    assertThat(url.toString())
+        .startsWith("http://s3.localhost:8333/uploads/posts/" + PHOTO_ID + "?");
+    assertThat(url.getQuery()).contains("X-Amz-Credential=test-access-key/", "/eu-test-1/s3/");
+    MultiValueMap<String, String> query =
+        UriComponentsBuilder.fromUri(url).build().getQueryParams();
+    // A browser can send these and nothing else: any other signed header would break its PUT.
+    assertThat(query.get("X-Amz-SignedHeaders"))
+        .containsExactly("content-length%3Bcontent-type%3Bhost");
+    assertThat(query.getFirst("X-Amz-Expires")).isEqualTo("300");
+  }
+
+  @Test
+  void shouldReadNothingWhenTheFileGrewAfterTheHead() {
+    EndlessFile file = new EndlessFile();
+    S3Client s3 = storageHolding(file, TEN_MEGABYTES + 1);
+
+    assertThatThrownBy(() -> storage(s3).readUpload(PHOTO_ID))
+        .isInstanceOfSatisfying(
+            ProblemException.class,
+            problem -> assertThat(problem.code()).isEqualTo("UPLOAD_FILE_TOO_LARGE"));
+    assertThat(file.bytesRead).isZero();
+    assertThat(file.aborted).isTrue();
+  }
+
+  @Test
+  void shouldReadNoMoreThanTenMegabytesWhenTheStreamIsLongerThanAnnounced() {
+    EndlessFile file = new EndlessFile();
+    S3Client s3 = storageHolding(file, 5);
+
+    byte[] read = storage(s3).readUpload(PHOTO_ID);
+
+    assertThat(read).hasSize(TEN_MEGABYTES);
+    assertThat(file.bytesRead).isEqualTo(TEN_MEGABYTES);
+  }
+
+  @Test
+  void shouldLetTheStorageErrorThroughWhenTheReadFails() {
+    S3Client s3 = mock(S3Client.class);
+    var failure = S3Exception.builder().statusCode(500).build();
+    given(s3.headObject(ArgumentMatchers.<Consumer<HeadObjectRequest.Builder>>any()))
+        .willThrow(failure);
+
+    assertThatThrownBy(() -> storage(s3).readUpload(PHOTO_ID)).isSameAs(failure);
+  }
+
+  /** With the real limits, so it takes 20 seconds: the calls run side by side. */
+  @Test
+  void shouldGiveUpOnEveryCallWithinTwentySecondsWhenTheStorageHangs() throws Exception {
+    HttpServer silent = serve(exchange -> {}); // Never answers.
+    HttpServer halfway = storageStoppingHalfway();
+    var config = new PhotoStorageConfig();
+    var atSilent = propertiesAt(url(silent));
+    var atHalfway = propertiesAt(url(halfway));
+    try (S3Client s3 = config.s3Client(atSilent);
+        S3Client stalling = config.s3Client(atHalfway);
+        S3Presigner presigner = config.s3Presigner(atSilent);
+        var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+      PhotoStorage storage = new PhotoStorage(s3, presigner, atSilent);
+      List<Runnable> calls =
+          List.of(
+              () -> storage.readUpload(PHOTO_ID),
+              () -> new PhotoStorage(stalling, presigner, atHalfway).readUpload(PHOTO_ID),
+              () -> storage.storeMedia(PHOTO_ID, new byte[1], new byte[1]),
+              () -> storage.deleteUpload(PHOTO_ID),
+              () -> storage.deleteMedia(PHOTO_ID));
+
+      var results = calls.stream().map(threads::submit).toList();
+
+      long deadline = System.nanoTime() + Duration.ofSeconds(25).toNanos(); // 20, and some slack
+      for (var result : results) {
+        assertThatThrownBy(() -> result.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS))
+            .hasCauseInstanceOf(ApiCallTimeoutException.class);
+      }
+    } finally {
+      silent.stop(0);
+      halfway.stop(0);
+    }
+  }
+
+  /** A storage whose HEAD says 5 bytes, and whose GET then announces another length. */
+  private static S3Client storageHolding(EndlessFile file, long announcedByGet) {
+    S3Client s3 = mock(S3Client.class);
+    given(s3.headObject(ArgumentMatchers.<Consumer<HeadObjectRequest.Builder>>any()))
+        .willReturn(HeadObjectResponse.builder().contentLength(5L).build());
+    given(
+            s3.getObject(
+                ArgumentMatchers.<Consumer<GetObjectRequest.Builder>>any(),
+                ArgumentMatchers.<ResponseTransformer<GetObjectResponse, byte[]>>any()))
+        .willAnswer(
+            call ->
+                call.<ResponseTransformer<GetObjectResponse, byte[]>>getArgument(1)
+                    .transform(
+                        GetObjectResponse.builder().contentLength(announcedByGet).build(),
+                        AbortableInputStream.create(file, () -> file.aborted = true)));
+    return s3;
+  }
+
+  /** A storage that announces 100 bytes, sends half of them and then goes silent. */
+  private static HttpServer storageStoppingHalfway() throws IOException {
+    return serve(
+        exchange -> {
+          if (exchange.getRequestMethod().equals("HEAD")) {
+            exchange.getResponseHeaders().set("Content-Length", "100");
+            exchange.sendResponseHeaders(200, -1);
+          } else {
+            exchange.sendResponseHeaders(200, 100);
+            exchange.getResponseBody().write(new byte[50]);
+            exchange.getResponseBody().flush(); // Left open: the other half never comes.
+          }
+        });
+  }
+
+  private static HttpServer serve(HttpHandler handler) throws IOException {
+    var address = new InetSocketAddress(InetAddress.getLoopbackAddress(), 0);
+    HttpServer server = HttpServer.create(address, 0);
+    server.createContext("/", handler);
+    server.start();
+    return server;
+  }
+
+  private static String url(HttpServer server) {
+    return "http://localhost:" + server.getAddress().getPort();
+  }
+
+  private static PhotoStorage storage(S3Client s3) {
+    return new PhotoStorage(s3, mock(S3Presigner.class), PROPERTIES);
+  }
+
+  /** Zeros without end, counted. */
+  private static final class EndlessFile extends InputStream {
+
+    private long bytesRead;
+    private boolean aborted;
+
+    @Override
+    public int read() {
+      bytesRead++;
+      return 0;
+    }
+
+    @Override
+    public int read(byte[] buffer, int offset, int length) {
+      Arrays.fill(buffer, offset, offset + length, (byte) 0);
+      bytesRead += length;
+      return length;
+    }
+  }
+}
