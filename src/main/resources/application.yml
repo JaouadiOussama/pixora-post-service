@@ -13,6 +13,12 @@ spring:
     hibernate:
       ddl-auto: validate
     open-in-view: false
+  # A JSON body is parsed whole before any check, so cap it (ADR-0037, rule 7).
+  jackson:
+    factory:
+      constraints:
+        read:
+          max-document-length: 32768 # bytes
 
 # Pixora access tokens: signature from Keycloak's JWKS, then iss, aud and exp (authentication.md section 9).
 pixora:
