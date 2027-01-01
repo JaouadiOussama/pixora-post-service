@@ -17,7 +17,7 @@ class PostServiceApplicationIT extends AbstractIntegrationTest {
   @Autowired private Environment environment;
 
   @Test
-  void shouldStartAgainstPostgresWhenFlywayHasNoMigrations() {
+  void shouldStartAgainstPostgres() {
     RestClient client = RestClient.create("http://localhost:" + port);
 
     String health = client.get().uri("/actuator/health").retrieve().body(String.class);
