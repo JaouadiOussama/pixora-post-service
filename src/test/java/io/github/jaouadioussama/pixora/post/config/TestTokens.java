@@ -12,6 +12,7 @@ import com.nimbusds.jwt.SignedJWT;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
+import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
@@ -50,6 +51,12 @@ public final class TestTokens {
 
   String valid() {
     return token(ISSUER, AUDIENCE, Instant.now().plus(Duration.ofMinutes(5)));
+  }
+
+  /** A valid token of this user. */
+  public String validFor(UUID subject) {
+    Instant expiresAt = Instant.now().plus(Duration.ofMinutes(5));
+    return sign(base(ISSUER, AUDIENCE, expiresAt).subject(subject.toString()).build());
   }
 
   String token(String issuer, String audience, @Nullable Instant expiresAt) {
